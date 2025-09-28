@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SHASum Music — SHA‑256 → Deterministic Music (Tone.js)</title>
+<meta name="description" content="SHASum Music: single-file, client-side app that converts any input string into a deterministic musical composition using SHA‑256, Tone.js, Web Crypto, and Canvas." />
+<!--
+README (short)
+
+This single-file app turns any text seed into repeatable music by hashing the seed with the browser's Web Crypto API (SHA‑256) and mapping the bytes to notes, durations, and instruments.
+
+Realistic instruments are lazy‑loaded Tone.Sampler(s). For demo reliability:
+- Piano uses the "Salamander" piano samples mirrored by Tone.js:
+  Base URL: https://tonejs.github.io/audio/salamander/
+  (C4.mp3, Ds4.mp3, Fs4.mp3, A4.mp3, C5.mp3)
+- Drums use CR-78 samples mirrored by Tone.js:
+  Base URL: https://tonejs.github.io/audio/drum-samples/CR78/
+  (kick.mp3, snare.mp3, hihat.mp3)
+
+Other realistic instruments (Strings, Guitar, Brass, Percussion) are placeholders and will
+silently fall back to a lightweight synth if loading fails or times out. For production,
+swap in guaranteed sample packs (with proper CORS) inside REAL_SAMPLERS.
+
+Tone.js is loaded from jsDelivr CDN. No frameworks, no build step, client‑only.
+-->
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+<style>
+  :root{
+    --bg: #0e0f12;
+    --panel: #171922;
+    --muted: #9aa3b2;
+    --text: #e7ebf3;
+    --brand: #6ee7ff;
+    --accent: #7cf58a;
+    --danger: #ff5c7c;
+    --focus: #b4f5ff;
+    --ring: 0 0 0 3px rgba(110,231,255,.25);
+    --edge: #202438;
+    --chip: #141927;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:linear-gradient(180deg,#0b0c10 0%, #0f1117 100%);
+    color:var(--text); font:500 16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Inter,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  }
+  .container{max-width:1000px;margin:28px auto;padding:0 18px;}
+  header h1{margin:0 0 6px 0;font-weight:800;font-size:28px;letter-spacing:.2px}
+  header p{margin:0;color:var(--muted);font-size:14px}
+  .panel{
+    background:var(--panel); border:1px solid #202432; border-radius:14px; padding:14px;
+    box-shadow:0 .8px 0 rgba(255,255,255,.04) inset, 0 10px 28px rgba(0,0,0,.35);
+  }
+  .grid{display:grid; grid-template-columns: 1fr; gap:12px;}
+  @media (min-width:740px){
+    .grid{
+      grid-template-columns: 1.15fr .85fr .85fr .8fr .85fr;
+      grid-auto-rows:minmax(40px, auto); align-items:end;
+    }
+    .grid .span-2{grid-column:span 2}
+    .grid .span-3{grid-column:span 3}
+  }
+  label{display:block;font-size:12px;color:var(--muted);margin:0 0 6px}
+  input[type="text"], input[type="number"], select{
+    width:100%; height:40px; padding:8px 12px; border-radius:10px;
+    border:1px solid #23283a; background:#0f121a; color:var(--text);
+    outline:none; transition:border-color .15s, box-shadow .15s;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus{
+    border-color:#2a3248; box-shadow: var(--ring);
+  }
+  .mode-toggle{
+    display:flex; gap:8px; flex-wrap:wrap; align-items:center;
+    background:#0f121a; border:1px solid #23283a; border-radius:10px; padding:6px 8px;
+  }
+  .mode-toggle label{margin:0; font-size:13px}
+  .mode-toggle input[type="radio"]{accent-color:var(--brand); margin-right:6px}
+  .checks{display:flex; gap:14px; align-items:center; flex-wrap:wrap}
+  .checks input[type="checkbox"]{accent-color:var(--accent)}
+  .btns{display:flex; gap:12px; flex-wrap:wrap}
+  button{
+    height:40px; padding:0 14px; border-radius:10px; border:1px solid transparent; cursor:pointer;
+    color:#0c0f14; font-weight:700; letter-spacing:.2px;
+    background:linear-gradient(180deg,#79f5ff,#5be0ff);
+    box-shadow:0 8px 16px rgba(82,242,255,.15);
+  }
+  button.secondary{
+    background:linear-gradient(180deg,#ff93a5,#ff6f8c);
+    color:#13080a; box-shadow:0 8px 16px rgba(255,119,155,.16);
+  }
+  button:disabled{opacity:.55; cursor:not-allowed}
+  button:focus{outline:none; box-shadow: var(--ring)}
+  #hashBox{
+    margin-top:10px; padding:10px 12px;
+    background:#0f121a; border:1px dashed #2a3145; border-radius:10px;
+    color:#d1d7e6; font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  #hashBox small{color:var(--muted)}
+  .tag{padding:4px 8px; border-radius:999px; background:#141927; color:#cfe9ff; border:1px solid #26304a; font-size:12px}
+  /* Visualizer + timeline split */
+  .vizRow{display:flex; gap:12px; align-items:stretch; margin-top:16px}
+  .canvasWrap{flex:1 1 50%}
+  .timelineWrap{flex:1 1 50%; display:flex; flex-direction:column}
+  #canvas{width:100%; height:260px; background:#0a0c12; border:1px solid var(--edge); border-radius:12px; display:block}
+  #timeline{
+    height:260px; background:#0a0c12; border:1px solid var(--edge); border-radius:12px;
+    overflow:auto; padding:10px; display:flex; flex-direction:column; justify-content:flex-end; gap:8px;
+    scroll-behavior:smooth;
+  }
+  .hashItem{
+    background:#0f121a; border:1px solid #23283a; border-radius:10px; padding:8px 10px;
+    display:grid; grid-template-columns: 1fr; gap:6px;
+  }
+  .hashHead{display:flex; align-items:center; gap:8px; color:#cfe9ff; font-size:12px}
+  .chip{background:var(--chip); border:1px solid #26304a; color:#cfe9ff; padding:2px 8px; border-radius:999px; font-size:11px}
+  .hashCode{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px; color:#e8ecf6;
+    letter-spacing:.6px; line-height:1.25;
+    display:grid; grid-template-columns: 1fr; gap:2px;
+    white-space:pre;
+  }
+  .hashItem.active{border-color:#4fd1ff; box-shadow:0 0 0 2px rgba(79,209,255,.2) inset;}
+  footer{margin:12px 0 30px; color:var(--muted); font-size:12px}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>SHASum Music</h1>
+    <p>Deterministic music from text — SHA‑256 → Tone.js with synchronized visuals.</p>
+  </header>
+
+  <div class="panel">
+    <div class="grid">
+      <div class="span-3">
+        <label for="seed">Text seed</label>
+        <input id="seed" type="text" placeholder="Type anything… (deterministic output)" spellcheck="false" autocomplete="off" />
+      </div>
+
+      <div>
+        <label>Mode</label>
+        <div class="mode-toggle" role="radiogroup" aria-label="Mode">
+          <label><input type="radio" name="mode" value="light" checked> Lightweight</label>
+          <label><input type="radio" name="mode" value="real"> Realistic (lazy‑load)</label>
+        </div>
+      </div>
+
+      <div>
+        <label for="instrument">Instrument</label>
+        <!-- Populated dynamically based on mode -->
+        <select id="instrument"></select>
+      </div>
+
+      <div>
+        <label for="batchSize">Batch size</label>
+        <input id="batchSize" type="number" min="1" max="32" step="1" value="10" />
+      </div>
+
+      <div>
+        <label for="bpm">BPM</label>
+        <input id="bpm" type="number" min="40" max="220" step="1" value="100" />
+      </div>
+
+      <div class="span-3 checks" aria-label="Batch playback options">
+        <label><input id="repeat" type="checkbox" /> Repeat same batch</label>
+        <label><input id="recursive" type="checkbox" /> Recursive batches (SHA‑chain)</label>
+      </div>
+
+      <div class="btns">
+        <button id="playBtn">Generate &amp; Play</button>
+        <button id="stopBtn" class="secondary">Stop</button>
+      </div>
+    </div>
+
+    <div id="hashBox" aria-live="polite">
+      <span>Ready. Enter a seed and press <strong>Generate &amp; Play</strong>.</span>
+      <span class="tag">SHASum • SHA‑256</span>
+    </div>
+
+    <div class="vizRow" id="vizWrap">
+      <div class="canvasWrap">
+        <canvas id="canvas" width="1280" height="260" aria-label="Scrolling visualizer"></canvas>
+      </div>
+      <div class="timelineWrap">
+        <div id="timeline" aria-label="Hash timeline (current hash highlighted)"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <p>
+      Mapping: The 64‑hex SHA‑256 hash is split into 32 bytes. For each byte <em>v</em>, we play
+      <code>NOTES[v % 7] + OCTAVES[v % 3]</code> with duration from <code>DURATIONS[v % 4]</code>,
+      at offsets <code>i * 0.45</code> beats. Instrument selection can be hash‑driven (Random) or user‑selected.
+      After a batch of N hashes: <strong>Repeat</strong> loops that same batch; <strong>Recursive</strong> chains new
+      batches by hashing the previous hash forever. Stop cancels all schedules immediately.
+    </p>
+  </footer>
+</div>
+
+<!-- Tone.js (scheduler + synthesis). No frameworks. -->
+<script defer src="https://cdn.jsdelivr.net/npm/tone@14.8.49/build/Tone.js"></script>
+<script>
+(()=> {
+'use strict';
+
+/* =========================================================================================
+ * Constants: mapping bytes → music (per spec)
+ * =======================================================================================*/
+const NOTES = ["C","D","E","F","G","A","B"];
+const OCTAVES = [3,4,5];
+const DURATIONS = ["8n","4n","2n","1n"];
+const DURATION_BEATS = { "8n": 0.5, "4n": 1, "2n": 2, "1n": 4 };
+const NOTE_INTERVAL_BEATS = 0.45;
+
+const LIGHT_INSTRUMENTS = ["Synth","AMSynth","FMSynth","DuoSynth","MonoSynth","PluckSynth"];
+const REAL_INSTRUMENTS  = ["Piano","Strings","Guitar","Brass","Drums","Percussion"];
+
+const MAX_TIMELINE_ITEMS = 150;
+
+/* =========================================================================================
+ * DOM
+ * =======================================================================================*/
+const seedEl = document.getElementById('seed');
+const modeEls = Array.from(document.querySelectorAll('input[name="mode"]'));
+const instrumentEl = document.getElementById('instrument');
+const repeatEl = document.getElementById('repeat');
+const recursiveEl = document.getElementById('recursive');
+const batchSizeEl = document.getElementById('batchSize');
+const bpmEl = document.getElementById('bpm');
+const playBtn = document.getElementById('playBtn');
+const stopBtn = document.getElementById('stopBtn');
+const hashBox = document.getElementById('hashBox');
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+// Offscreen buffer for smooth scrolling
+const off = document.createElement('canvas');
+const offCtx = off.getContext('2d', { alpha: false });
+
+const timeline = document.getElementById('timeline');
+
+/* =========================================================================================
+ * Visualizer state
+ * =======================================================================================*/
+let animId = null;
+let visualValue = 0; // 0..255
+const SCROLL_PX = 2;
+
+/* =========================================================================================
+ * App state
+ * =======================================================================================*/
+const state = {
+  playing: false,
+  mode: 'light',
+  currentInstrument: null,
+  currentInstrumentName: null,
+  usingSampler: false,
+  scheduledIds: [],
+  batchHashes: [],
+  batchIndex: 0,
+  noteIntervalBeats: NOTE_INTERVAL_BEATS,
+  activeBatchSize: 10,
+  repeatBatch: false,
+  recursiveBatches: false,
+  stopRequested: false,
+  globalHashCounter: 0 // counts hashes played across batches for timeline labeling
+};
+
+/* =========================================================================================
+ * Hashing routine (Web Crypto API)
+ * -----------------------------------------------------------------------------------------
+ * - Compute SHA-256(seed) as lowercase hex string (64 chars).
+ * - For recursive chaining, next = SHA-256(previousHex).
+ * =======================================================================================*/
+const toHex = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+};
+const sha256Hex = async (input) => {
+  const data = new TextEncoder().encode(String(input));
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return toHex(hash);
+};
+const shorten = (hex, total=16) => {
+  if (!hex) return '';
+  if (hex.length <= total) return hex;
+  const head = Math.min(8, Math.max(4, Math.floor(total/2)));
+  const tail = total - head - 2;
+  return `${hex.slice(0, head)}…${hex.slice(-tail)}`;
+};
+
+/* =========================================================================================
+ * Lightweight synth factory (built-ins)
+ * =======================================================================================*/
+function makeLightInstrument(name){
+  if (state.currentInstrument && !state.usingSampler) {
+    try { state.currentInstrument.dispose(); } catch(_) {}
+  }
+  let inst;
+  switch(name){
+    case 'AMSynth':  inst = new Tone.AMSynth().toDestination(); break;
+    case 'FMSynth':  inst = new Tone.FMSynth().toDestination(); break;
+    case 'DuoSynth': inst = new Tone.DuoSynth().toDestination(); break;
+    case 'MonoSynth':inst = new Tone.MonoSynth().toDestination(); break;
+    case 'PluckSynth':inst = new Tone.PluckSynth().toDestination(); break;
+    case 'Synth':
+    default:         inst = new Tone.Synth().toDestination(); break;
+  }
+  state.currentInstrument = inst;
+  state.currentInstrumentName = name;
+  state.usingSampler = false;
+  return inst;
+}
+
+/* =========================================================================================
+ * Realistic sampler definitions + lazy-loader (fallback on failure)
+ * =======================================================================================*/
+const REAL_SAMPLERS = {
+  Piano: {
+    baseUrl: 'https://tonejs.github.io/audio/salamander/',
+    urls: { 'C4':'C4.mp3', 'D#4':'Ds4.mp3', 'F#4':'Fs4.mp3', 'A4':'A4.mp3', 'C5':'C5.mp3' }
+  },
+  Strings: {
+    baseUrl: 'https://tonejs.github.io/audio/berklee/strings/', // placeholder
+    urls: { 'C4':'C4.mp3' }
+  },
+  Guitar: {
+    baseUrl: 'https://tonejs.github.io/audio/berklee/guitar/', // placeholder
+    urls: { 'E3':'E3.mp3', 'A3':'A3.mp3', 'D4':'D4.mp3' }
+  },
+  Brass: {
+    baseUrl: 'https://tonejs.github.io/audio/berklee/brass/', // placeholder
+    urls: { 'C4':'C4.mp3' }
+  },
+  Drums: {
+    baseUrl: 'https://tonejs.github.io/audio/drum-samples/CR78/',
+    urls: { 'C2':'kick.mp3', 'D2':'snare.mp3', 'F#2':'hihat.mp3' }
+  },
+  Percussion: {
+    baseUrl: 'https://tonejs.github.io/audio/drum-samples/CR78/',
+    urls: { 'C2':'snare.mp3', 'D2':'hihat.mp3', 'E2':'kick.mp3' }
+  }
+};
+const SAMPLER_CACHE = new Map();
+async function getSampler(name){
+  if (SAMPLER_CACHE.has(name)) return SAMPLER_CACHE.get(name);
+  const def = REAL_SAMPLERS[name];
+  if (!def) throw new Error('Unknown sampler: ' + name);
+  const { baseUrl, urls } = def;
+
+  const loadPromise = new Promise((resolve, reject) => {
+    const sampler = new Tone.Sampler({ urls, baseUrl, onload: () => resolve(sampler), onerror: (e)=>reject(e) }).toDestination();
+  });
+  const timeout = new Promise((_, reject) => setTimeout(()=>reject(new Error('Sampler load timeout')), 8000));
+  try {
+    const sampler = await Promise.race([loadPromise, timeout]);
+    SAMPLER_CACHE.set(name, sampler);
+    return sampler;
+  } catch (err) {
+    console.warn(`[SHASum] Sampler "${name}" failed to load; falling back to Synth.`, err);
+    throw err;
+  }
+}
+
+/* =========================================================================================
+ * Visualizer (synchronized via Tone.Draw.schedule)
+ * -----------------------------------------------------------------------------------------
+ * - Updates 'visualValue' (0..255) per note event.
+ * - Scrolls canvas to the left by SCROLL_PX, draws new vertical strip at right.
+ * - Removed heavy cumulative fading to keep brightness uniform across the whole canvas.
+ * =======================================================================================*/
+function resetCanvas(){
+  ctx.fillStyle = '#0a0c12'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  offCtx.fillStyle = '#0a0c12'; offCtx.fillRect(0,0,off.width,off.height);
+}
+function sizeCanvasToContainer(){
+  // Keep pixel buffers synced to CSS size; support HiDPI by scaling intrinsic size
+  const ratio = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 640;
+  const cssH = canvas.clientHeight || 260;
+  const w = Math.max(2, Math.floor(cssW * ratio));
+  const h = Math.max(2, Math.floor(cssH * ratio));
+  if (canvas.width !== w || canvas.height !== h){
+    canvas.width = w; canvas.height = h;
+    off.width = w; off.height = h;
+    resetCanvas();
+  }
+}
+sizeCanvasToContainer(); resetCanvas();
+
+function startVisualizer(){
+  sizeCanvasToContainer();
+  if (animId) cancelAnimationFrame(animId);
+  const loop = () => {
+    // Copy → shift left → draw new strip
+    offCtx.drawImage(canvas, 0, 0);
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(off, -SCROLL_PX, 0);
+
+    // No heavy fade—uniform brightness
+    // Draw new right strip
+    const h = Math.max(2, Math.round((visualValue/255) * canvas.height));
+    const hue = visualValue % 360;
+    ctx.fillStyle = `hsl(${hue},78%,58%)`;
+    const xStart = canvas.width - SCROLL_PX;
+    ctx.fillRect(xStart, canvas.height - h, SCROLL_PX, h);
+
+    animId = requestAnimationFrame(loop);
+  };
+  animId = requestAnimationFrame(loop);
+}
+function ensureVisualizerRunning(){
+  if (!animId) startVisualizer();
+}
+function stopVisualizer(){
+  if (animId) cancelAnimationFrame(animId);
+  animId = null;
+}
+
+/* =========================================================================================
+ * Instrument picklist population (mode‑aware)
+ * =======================================================================================*/
+function populateInstrumentOptions(mode){
+  const selectedBefore = instrumentEl.value;
+  const list = (mode === 'real') ? REAL_INSTRUMENTS : LIGHT_INSTRUMENTS;
+
+  instrumentEl.innerHTML = ''; // rebuild
+  const optRandom = document.createElement('option');
+  optRandom.value = 'Random'; optRandom.textContent = 'Random (hash‑driven)';
+  instrumentEl.appendChild(optRandom);
+
+  const frag = document.createDocumentFragment();
+  for (const name of list){
+    const opt = document.createElement('option');
+    opt.value = name; opt.textContent = name;
+    frag.appendChild(opt);
+  }
+  instrumentEl.appendChild(frag);
+
+  // keep previous selection if still valid; else fallback to Random
+  if (list.includes(selectedBefore) || selectedBefore === 'Random'){
+    instrumentEl.value = selectedBefore;
+  } else {
+    instrumentEl.value = 'Random';
+  }
+}
+
+/* =========================================================================================
+ * Audio scheduling (Tone.Transport only — no setTimeout)
+ * =======================================================================================*/
+function beatsToSeconds(beats){
+  const secPerBeat = 60 / Tone.Transport.bpm.value;
+  return beats * secPerBeat;
+}
+function hashPlayLengthBeats(){
+  return 31*state.noteIntervalBeats + 4; // last note may last 4 beats
+}
+function mapNoteForInstrument(note, instName, val){
+  if (instName === 'Drums' || instName === 'Percussion'){
+    const pick = val % 3;
+    return pick === 0 ? 'C2' : (pick === 1 ? 'D2' : 'F#2');
+  }
+  return note;
+}
+
+/* === Timeline UI ============================================================= */
+let timelineItems = [];
+function clearTimeline(){
+  timeline.innerHTML = '';
+  timelineItems = [];
+}
+function chunkHashLines(hex){
+  // 4 lines × 16 chars for compact readability
+  return [hex.slice(0,16), hex.slice(16,32), hex.slice(32,48), hex.slice(48,64)];
+}
+function addTimelineEntry(hashHex, index, instrumentName, isSampler){
+  // Trim to avoid unbounded growth
+  if (timelineItems.length >= MAX_TIMELINE_ITEMS){
+    const first = timelineItems.shift();
+    if (first && first.parentElement) first.parentElement.removeChild(first);
+  }
+  const el = document.createElement('div');
+  el.className = 'hashItem';
+  el.dataset.idx = index;
+
+  const head = document.createElement('div');
+  head.className = 'hashHead';
+  const chipIdx = document.createElement('span'); chipIdx.className='chip'; chipIdx.textContent = `#${index+1}`;
+  const chipInst = document.createElement('span'); chipInst.className='chip'; chipInst.textContent = `${instrumentName}${isSampler ? ' • sampler' : ''}`;
+  head.appendChild(chipIdx); head.appendChild(chipInst);
+
+  const code = document.createElement('div'); code.className='hashCode';
+  const lines = chunkHashLines(hashHex);
+  for (const line of lines){
+    const ln = document.createElement('div');
+    ln.textContent = line;
+    code.appendChild(ln);
+  }
+  el.appendChild(head); el.appendChild(code);
+
+  timeline.appendChild(el);
+  timelineItems.push(el);
+
+  // Keep recent items in view (bottom‑anchored; appears to move upward)
+  timeline.scrollTop = timeline.scrollHeight;
+  return el;
+}
+function markActiveTimeline(index){
+  for (const el of timelineItems) el.classList.remove('active');
+  const el = timelineItems.find(n => Number(n.dataset.idx) === index);
+  if (el){ el.classList.add('active'); }
+}
+
+/**
+ * scheduleHash
+ * - Schedules all 32 note events of a hash with proper timing.
+ * - Schedules a Tone.Draw callback at hash start to update the UI/timeline.
+ * - Schedules an "end" callback to advance batches.
+ *
+ * Inline notes:
+ * - hashing routine handled elsewhere; this function consumes a hex string
+ * - event scheduling uses Tone.Transport.scheduleOnce (Transport time)
+ * - visual synchronization uses Tone.Draw.schedule at identical times
+ */
+function scheduleHash(hashHex, startBeat, instrument, instName, timelineIndex){
+  const ids = [];
+  const chunks = hashHex.match(/.{1,2}/g).slice(0,32);
+  const whenStartSec = beatsToSeconds(startBeat);
+
+  // Schedule hash-start UI (hashBox + timeline) to trigger exactly when audio starts
+  const startId = Tone.Transport.scheduleOnce(() => {
+    setHashBox(`Active: ${shorten(hashHex, 24)}`, `${instName}${state.usingSampler ? ' • sampler' : ''}`);
+    addTimelineEntry(hashHex, timelineIndex, instName, state.usingSampler);
+    markActiveTimeline(timelineIndex);
+  }, whenStartSec);
+  ids.push(startId);
+
+  chunks.forEach((chunk, i) => {
+    const val = parseInt(chunk, 16);
+    const noteRaw = NOTES[val % 7] + OCTAVES[val % 3];
+    const note = mapNoteForInstrument(noteRaw, instName, val);
+    const dur = DURATIONS[val % 4];
+    const eventBeat = startBeat + i * state.noteIntervalBeats;
+    const whenSec = beatsToSeconds(eventBeat);
+
+    const id = Tone.Transport.scheduleOnce((time) => {
+      try { instrument.triggerAttackRelease(note, dur, time, 0.7); }
+      catch (e){ console.warn('[SHASum] triggerAttackRelease failed:', e); }
+    }, whenSec);
+    ids.push(id);
+
+    Tone.Draw.schedule(() => { visualValue = val; }, whenSec);
+  });
+
+  const endBeat = startBeat + hashPlayLengthBeats();
+  const endId = Tone.Transport.scheduleOnce(() => { onHashFinished(); }, beatsToSeconds(endBeat));
+  ids.push(endId);
+
+  return ids;
+}
+
+/* =========================================================================================
+ * Batch / chaining control
+ * =======================================================================================*/
+async function computeBatch(seed, n){
+  const first = await sha256Hex(seed);
+  const arr = [first];
+  let prev = first;
+  for (let i=1;i<n;i++){
+    // sequential to ensure deterministic chain
+    // eslint-disable-next-line no-await-in-loop
+    prev = await sha256Hex(prev);
+    arr.push(prev);
+  }
+  return arr;
+}
+
+function pickInstrumentName(currentHash){
+  const selected = instrumentEl.value;
+  if (selected !== 'Random') return selected;
+  const firstByte = parseInt(currentHash.slice(0,2), 16);
+  const list = (state.mode === 'light') ? LIGHT_INSTRUMENTS : REAL_INSTRUMENTS;
+  const idx = firstByte % list.length;
+  return list[idx];
+}
+
+async function ensureInstrument(currentHash){
+  const name = pickInstrumentName(currentHash);
+  state.currentInstrumentName = name;
+  if (state.mode === 'light'){
+    return makeLightInstrument(name);
+  } else {
+    setHashBox('Loading instrument…', name);
+    try {
+      const sampler = await getSampler(name);
+      if (state.currentInstrument && !state.usingSampler){
+        try { state.currentInstrument.dispose(); } catch(_) {}
+      }
+      state.currentInstrument = sampler;
+      state.usingSampler = true;
+      return sampler;
+    } catch {
+      const fallback = makeLightInstrument('DuoSynth');
+      return fallback;
+    }
+  }
+}
+
+async function onHashFinished(){
+  if (state.stopRequested) return;
+  state.batchIndex++;
+  const n = state.activeBatchSize;
+
+  if (state.batchIndex < n){
+    await playHashAtIndex(state.batchIndex);
+    return;
+  }
+
+  if (state.repeatBatch){
+    state.batchIndex = 0;
+    await playHashAtIndex(0);
+  } else if (state.recursiveBatches){
+    // Chain a new batch from the last hash of prior batch
+    const last = state.batchHashes[state.batchHashes.length - 1];
+    state.batchHashes = [];
+    let prev = last;
+    for (let i=0;i<n;i++){
+      // eslint-disable-next-line no-await-in-loop
+      prev = await sha256Hex(prev);
+      state.batchHashes.push(prev);
+    }
+    state.batchIndex = 0;
+    await playHashAtIndex(0);
+  } else {
+    stopAll(true);
+  }
+}
+
+async function playHashAtIndex(index){
+  const hashHex = state.batchHashes[index];
+  const instrument = await ensureInstrument(hashHex);
+  const instName = state.currentInstrumentName;
+
+  for (const id of state.scheduledIds){ try { Tone.Transport.clear(id); } catch(_){} }
+  state.scheduledIds = [];
+
+  const nowBeats = Tone.Transport.seconds * (Tone.Transport.bpm.value / 60);
+  const startBeat = Math.max(0, nowBeats + 0.01);
+  const timelineIndex = state.globalHashCounter++;
+  const ids = scheduleHash(hashHex, startBeat, instrument, instName, timelineIndex);
+  state.scheduledIds = ids;
+}
+
+/* =========================================================================================
+ * Controls / UX
+ * =======================================================================================*/
+function setHashBox(message, tag){
+  hashBox.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = message;
+  const pill = document.createElement('span');
+  pill.className = 'tag';
+  pill.textContent = tag || 'SHA‑256';
+  hashBox.appendChild(span);
+  hashBox.appendChild(pill);
+}
+
+function enforceMutualExclusion(){
+  const fix = () => {
+    if (repeatEl.checked && recursiveEl.checked){
+      // prioritize the last-toggled; listeners below handle it in UI
+      recursiveEl.checked = false;
+    }
+    ensureVisualizerRunning(); // keep viz alive if toggled mid-play
+  };
+  repeatEl.addEventListener('change', () => {
+    if (repeatEl.checked) recursiveEl.checked = false;
+    fix();
+  });
+  recursiveEl.addEventListener('change', () => {
+    if (recursiveEl.checked) repeatEl.checked = false;
+    fix();
+  });
+}
+enforceMutualExclusion();
+
+function onModeChange(){
+  const checked = modeEls.find(m => m.checked);
+  state.mode = checked ? checked.value : 'light';
+  populateInstrumentOptions(state.mode);
+  if (state.playing){
+    setHashBox('Mode changed — will apply on next hash.', state.mode === 'light' ? 'Lightweight' : 'Realistic');
+    ensureVisualizerRunning();
+  }
+}
+modeEls.forEach(r => r.addEventListener('change', onModeChange));
+
+instrumentEl.addEventListener('change', () => {
+  if (state.playing){
+    setHashBox('Instrument changed — will apply on next hash.', instrumentEl.value);
+    ensureVisualizerRunning();
+  }
+});
+
+seedEl.addEventListener('input', async () => {
+  const s = seedEl.value.trim();
+  if (!s){ setHashBox('Awaiting seed…', 'SHA‑256'); return; }
+  try {
+    const h = await sha256Hex(s);
+    setHashBox(`Seed → ${shorten(h, 24)}`, 'Preview');
+  } catch(e){
+    setHashBox('Hashing error.', 'Error');
+  }
+});
+
+window.addEventListener('resize', () => {
+  sizeCanvasToContainer();
+  ensureVisualizerRunning();
+});
+
+/* =========================================================================================
+ * Start / Stop
+ * =======================================================================================*/
+async function play(){
+  const seed = (seedEl.value || '').trim();
+  if (!seed){
+    setHashBox('Please enter a seed.', 'Tip');
+    seedEl.focus(); return;
+  }
+
+  state.activeBatchSize = Math.max(1, Math.min(32, parseInt(batchSizeEl.value || '10', 10)));
+  state.repeatBatch = !!repeatEl.checked;
+  state.recursiveBatches = !!recursiveEl.checked;
+
+  try {
+    setHashBox('Hashing seed…', 'Preparing');
+    await Tone.start();
+    Tone.Transport.stop();
+    Tone.Transport.cancel(0);
+    Tone.Transport.bpm.value = parseFloat(bpmEl.value || '100') || 100;
+
+    // fresh timeline for this play session
+    clearTimeline();
+    state.globalHashCounter = 0;
+
+    state.batchHashes = await computeBatch(seed, state.activeBatchSize);
+    state.batchIndex = 0;
+    state.stopRequested = false;
+
+    startVisualizer();
+
+    Tone.Transport.start('+0.02');
+    state.playing = true;
+
+    await playHashAtIndex(0);
+  } catch (err){
+    console.error(err);
+    setHashBox('Playback failed. See console.', 'Error');
+    stopAll(true);
+  }
+}
+
+function stopAll(userInitiated=false){
+  state.stopRequested = true;
+  try {
+    Tone.Transport.stop();
+    Tone.Transport.cancel(0);
+  } catch(_){}
+  if (state.currentInstrument && !state.usingSampler){
+    try { state.currentInstrument.dispose(); } catch(_){}
+  }
+  state.currentInstrument = null;
+  state.currentInstrumentName = null;
+  state.scheduledIds = [];
+  state.playing = false;
+  stopVisualizer();
+  setHashBox(userInitiated ? 'Stopped.' : 'Ready.', 'Idle');
+}
+
+playBtn.addEventListener('click', play);
+stopBtn.addEventListener('click', ()=> stopAll(true));
+
+/* =========================================================================================
+ * Bootstrapping
+ * =======================================================================================*/
+populateInstrumentOptions('light');
+setHashBox('Ready. Enter a seed and press “Generate & Play”.', 'SHASum • SHA‑256');
+
+/* =========================================================================================
+ * Accessibility niceties
+ * =======================================================================================*/
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    state.playing ? stopAll(true) : play();
+  }
+});
+
+})();</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 250" width="250" height="250">
+  <defs>
+    <linearGradient id="gradDisc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#18a0fb"/>
+      <stop offset="100%" stop-color="#ff6ec7"/>
+    </linearGradient>
+    <linearGradient id="gradHash" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#58f2b0"/>
+      <stop offset="100%" stop-color="#ffd0ea"/>
+    </linearGradient>
+    <path id="circlePath" d="M125,25 a100,100 0 1,1 -0.01,0" fill="none"/>
+  </defs>
+
+  <!-- Background smaller square -->
+  <rect width="250" height="250" rx="25" ry="25" fill="#0d1b2a"/>
+
+  <!-- Circular gradient disc -->
+  <circle cx="125" cy="125" r="100" fill="url(#gradDisc)" />
+
+  <!-- Rotating hash text -->
+  <g>
+    <text font-family="monospace" font-size="7" fill="url(#gradHash)">
+      <textPath href="#circlePath" startOffset="0%">
+        ed1c08573143e882e18eca163acbe9fa980a447bf21b57080e5cb46f0df35310 • 
+        ed1c08573143e882e18eca163acbe9fa980a447bf21b57080e5cb46f0df35310 •
+        ed1c08573143e882e18eca163acbe9fa980a447bf21b57080e5cb46f0df35310
+      </textPath>
+    </text>
+    <animateTransform attributeName="transform"
+                      type="rotate"
+                      from="0 125 125"
+                      to="360 125 125"
+                      dur="20s"
+                      repeatCount="indefinite"/>
+  </g>
+
+  <!-- Center text -->
+  <text x="125" y="130" font-family="Monaco, Courier, monospace" font-size="20" fill="#ffffff" text-anchor="middle">
+    shasum-music
+  </text>
+</svg>
